@@ -3557,8 +3557,46 @@ document.querySelectorAll('.cmpset').forEach(btn => {
   });
 });
 
-// ---------- Optional synthesized Web Audio ambient space sound ----------
-let audioCtx = null, audioOn = false, audioMaster = null, audioOsc1 = null, audioOsc2 = null, audioFilter = null;
+// ---------- Optional synthesized Web Audio: warm uplifting cosmic pad + stereo space reverb + gentle starlight chimes ----------
+let audioCtx = null, audioOn = false, audioMaster = null, audioPadVoices = [], audioFilter = null, audioChimeTimer = null, audioModeKey = '';
+const AUDIO_CHORDS = {
+  solar:  [130.81, 196.00, 246.94, 293.66, 329.63],  // Cmaj9: warm, sunlit, peaceful
+  galaxy: [196.00, 293.66, 369.99, 440.00, 493.88],  // Gmaj9: wide, starry wonder
+  sky:    [174.61, 261.63, 329.63, 392.00, 440.00],  // Fmaj9: serene, floating
+  bh:     [146.83, 220.00, 329.63, 369.99, 440.00]   // Dadd9: majestic & mysterious (not gloomy)
+};
+const AUDIO_CHIMES = [523.25, 587.33, 659.25, 783.99, 880.00, 1046.50, 1174.66]; // C major pentatonic
+function makeSpaceReverb(ctx) {
+  const len = Math.floor(ctx.sampleRate * 3.2);
+  const buf = ctx.createBuffer(2, len, ctx.sampleRate);
+  for (let ch = 0; ch < 2; ch++) {
+    const d = buf.getChannelData(ch);
+    for (let i = 0; i < len; i++) {
+      const env = Math.pow(1 - i / len, 2.4);
+      d[i] = (Math.random() * 2 - 1) * env * 0.45;
+    }
+  }
+  const conv = ctx.createConvolver();
+  conv.buffer = buf;
+  return conv;
+}
+function playChime() {
+  if (!audioOn || !audioCtx || audioCtx.state !== 'running') return;
+  const now = audioCtx.currentTime;
+  const freq = AUDIO_CHIMES[Math.floor(Math.random() * AUDIO_CHIMES.length)];
+  const osc = audioCtx.createOscillator();
+  const g = audioCtx.createGain();
+  osc.type = 'sine';
+  osc.frequency.setValueAtTime(freq, now);
+  g.gain.setValueAtTime(0.0001, now);
+  g.gain.exponentialRampToValueAtTime(0.06, now + 0.08);
+  g.gain.exponentialRampToValueAtTime(0.0001, now + 3.4);
+  osc.connect(g);
+  g.connect(audioFilter);
+  osc.start(now);
+  osc.stop(now + 3.6);
+  audioChimeTimer = setTimeout(playChime, 2600 + Math.random() * 3200);
+}
 const sndBtn = document.getElementById('sndbtn');
 sndBtn.addEventListener('click', () => {
   if (!audioCtx) {
@@ -3568,27 +3606,58 @@ sndBtn.addEventListener('click', () => {
     audioMaster = audioCtx.createGain();
     audioMaster.gain.value = 0.0;
     audioFilter = audioCtx.createBiquadFilter();
-    audioFilter.type = 'lowpass'; audioFilter.frequency.value = 260;
-    audioOsc1 = audioCtx.createOscillator(); audioOsc1.type = 'sine'; audioOsc1.frequency.value = 55;
-    audioOsc2 = audioCtx.createOscillator(); audioOsc2.type = 'triangle'; audioOsc2.frequency.value = 82.4;
-    const g2 = audioCtx.createGain(); g2.gain.value = 0.25;
-    audioOsc1.connect(audioFilter); audioOsc2.connect(g2); g2.connect(audioFilter);
-    audioFilter.connect(audioMaster); audioMaster.connect(audioCtx.destination);
-    audioOsc1.start(); audioOsc2.start();
+    audioFilter.type = 'lowpass';
+    audioFilter.frequency.value = 680;
+    audioFilter.Q.value = 0.7;
+    const rev = makeSpaceReverb(audioCtx);
+    const revGain = audioCtx.createGain(); revGain.gain.value = 0.55;
+    const dryGain = audioCtx.createGain(); dryGain.gain.value = 0.5;
+    audioFilter.connect(dryGain); dryGain.connect(audioMaster);
+    audioFilter.connect(rev); rev.connect(revGain); revGain.connect(audioMaster);
+    audioMaster.connect(audioCtx.destination);
+    // warm gently-detuned chorus pad (pure sines only — soft and airy, no harsh buzz)
+    const chord = AUDIO_CHORDS.solar;
+    const levels = [0.22, 0.16, 0.14, 0.12, 0.10];
+    audioPadVoices = chord.map((f, i) => {
+      const o1 = audioCtx.createOscillator(), o2 = audioCtx.createOscillator();
+      const g = audioCtx.createGain();
+      o1.type = 'sine'; o2.type = 'sine';
+      o1.frequency.value = f; o2.frequency.value = f * 1.003;
+      g.gain.value = levels[i];
+      o1.connect(g); o2.connect(g); g.connect(audioFilter);
+      o1.start(); o2.start();
+      return { o1, o2 };
+    });
+    // slow breathing swell on the filter
+    const lfo = audioCtx.createOscillator(), lfoG = audioCtx.createGain();
+    lfo.type = 'sine'; lfo.frequency.value = 0.09;
+    lfoG.gain.value = 180;
+    lfo.connect(lfoG); lfoG.connect(audioFilter.frequency);
+    lfo.start();
   }
   audioOn = !audioOn;
   if (audioCtx.state === 'suspended') audioCtx.resume();
-  audioMaster.gain.setTargetAtTime(audioOn ? 0.08 : 0.0, audioCtx.currentTime, 0.35);
+  audioMaster.gain.setTargetAtTime(audioOn ? 0.16 : 0.0, audioCtx.currentTime, 0.6);
+  if (audioOn) {
+    clearTimeout(audioChimeTimer);
+    audioChimeTimer = setTimeout(playChime, 800);
+  } else {
+    clearTimeout(audioChimeTimer);
+  }
   sndBtn.classList.toggle('on', audioOn);
   sndBtn.textContent = audioOn ? 'Sound: On' : 'Sound';
 });
 function updateAudio() {
-  if (!audioOn || !audioCtx) return;
-  const f1 = bhMode ? 36.7 : galMode ? 48.9 : skyMode ? 65.4 : 55.0;
-  const cut = bhMode ? 180 : galMode ? 240 : skyMode ? 360 : 280;
-  audioOsc1.frequency.setTargetAtTime(f1, audioCtx.currentTime, 0.4);
-  audioOsc2.frequency.setTargetAtTime(f1 * 1.498, audioCtx.currentTime, 0.4);
-  audioFilter.frequency.setTargetAtTime(cut, audioCtx.currentTime, 0.4);
+  if (!audioOn || !audioCtx || !audioPadVoices.length) return;
+  const key = bhMode ? 'bh' : galMode ? 'galaxy' : skyMode ? 'sky' : 'solar';
+  if (key === audioModeKey) return;
+  audioModeKey = key;
+  const chord = AUDIO_CHORDS[key];
+  const now = audioCtx.currentTime;
+  audioPadVoices.forEach((v, i) => {
+    v.o1.frequency.setTargetAtTime(chord[i], now, 1.4);
+    v.o2.frequency.setTargetAtTime(chord[i] * 1.003, now, 1.4);
+  });
 }
 
 // dynamic resolution scaling for ray-traced black hole shader on low-end / slow frames
